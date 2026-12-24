@@ -1,0 +1,3 @@
+-- Read-only PostgreSQL role (`gold_reader`) with USAGE + SELECT on `gold.*` only.
+-- Single responsibility: DB-level read-only security boundary for Page 6 chatbot.
+-- See CHATBOT_DEVELOPMENT_GUIDE.md before implementing.

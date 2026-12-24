@@ -99,10 +99,36 @@ def download_to_minio(
     return "failed"
 
 
-def run_bronze_ingestion(year_month: str, vehicles: list[str], force: bool = False) -> None:
+def expected_bronze_key(vehicle: str, year_month: str) -> str:
+    prefix = "fhvhv" if vehicle == "hvfhv" else vehicle
+    return f"bronze/trips/vehicle_type={vehicle}/year_month={year_month}/{prefix}_tripdata_{year_month}.parquet"
+
+
+def run_bronze_ingestion(
+    year_month: str,
+    vehicles: list[str],
+    force: bool = False,
+    fail_if_missing: bool = False,
+) -> dict[str, int]:
     bucket_name = os.getenv("MINIO_BUCKET", "nyc-tlc")
     s3_client = get_s3_client()
     ensure_bucket_exists(s3_client, bucket_name)
+
+    # Fast path: skip scraping nyc.gov when all requested files are already in Bronze
+    if not force:
+        existing_all = all(
+            file_exists_in_minio(s3_client, bucket_name, expected_bronze_key(v, year_month))
+            for v in vehicles
+        )
+        zone_exists = file_exists_in_minio(
+            s3_client, bucket_name, "bronze/reference/taxi_zone_lookup.csv"
+        )
+        if existing_all and zone_exists:
+            print(
+                f"[SKIP] All {len(vehicles)} Bronze file(s) and zone lookup already exist "
+                f"for {year_month} — skipping catalog scrape."
+            )
+            return {"uploaded": 0, "skipped": len(vehicles), "not_published": 0}
 
     # Step 1: Discover verified URLs from the official NYC TLC catalog page
     trip_url_map, zone_lookup_url = get_official_tlc_urls()
@@ -146,6 +172,12 @@ def run_bronze_ingestion(year_month: str, vehicles: list[str], force: bool = Fal
         f"not_published={summary['not_published']}"
     )
 
+    if fail_if_missing and summary["not_published"] > 0:
+        raise SystemExit(
+            f"Missing {summary['not_published']} unpublished TLC file(s) for {year_month}."
+        )
+    return summary
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Ingest NYC TLC raw Parquet files to MinIO Bronze.")
@@ -158,10 +190,16 @@ if __name__ == "__main__":
         help="Subset of vehicles to ingest (default: all 4)",
     )
     parser.add_argument("--force", action="store_true", help="Re-download even if file exists in MinIO")
+    parser.add_argument(
+        "--fail-if-missing",
+        action="store_true",
+        help="Exit non-zero if any requested vehicle file is not yet published by TLC",
+    )
     args = parser.parse_args()
 
     run_bronze_ingestion(
         year_month=args.year_month,
         vehicles=args.vehicles,
         force=args.force,
+        fail_if_missing=args.fail_if_missing,
     )
